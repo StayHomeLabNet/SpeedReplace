@@ -535,7 +535,10 @@ fn reconcile_pending_record(
     let path = Path::new(&record.path);
     if has_disallowed_symlink(path) {
         record.status = FileOperationStatus::Conflict;
-        record.message = Some(format_context(context, "Target or parent is a symbolic link"));
+        record.message = Some(format_context(
+            context,
+            "Target or parent is a symbolic link",
+        ));
         return Ok(());
     }
     if let Ok(actual_parent) = canonicalize_parent(path)

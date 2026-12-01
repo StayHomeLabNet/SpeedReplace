@@ -177,7 +177,11 @@ pub fn parse_sha256sums_entry(contents: &str, file_name: &str) -> Option<String>
         let Some(raw_name) = parts.next() else {
             continue;
         };
-        let clean_name = raw_name.trim_start_matches('*').rsplit('/').next().unwrap_or(raw_name);
+        let clean_name = raw_name
+            .trim_start_matches('*')
+            .rsplit('/')
+            .next()
+            .unwrap_or(raw_name);
         if clean_name == file_name {
             return Some(hash);
         }
@@ -563,7 +567,8 @@ fn group_releases_into_major_tracks(
         let Some(tuple) = parse_semver_tuple(&release.tag_name) else {
             continue;
         };
-        let Some(track) = build_track_from_release(release, current_version, current_major, os_name)
+        let Some(track) =
+            build_track_from_release(release, current_version, current_major, os_name)
         else {
             continue;
         };
@@ -575,7 +580,10 @@ fn group_releases_into_major_tracks(
         }
     }
 
-    best_by_major.into_values().map(|(_, track)| track).collect()
+    best_by_major
+        .into_values()
+        .map(|(_, track)| track)
+        .collect()
 }
 
 fn parse_and_cache_release(
@@ -730,14 +738,19 @@ fn validate_file_in_downloads_dir(
             "Update blocked: file path must reside inside the official Downloads directory.".into(),
         );
     }
-    let name = target.file_name().and_then(|item| item.to_str()).unwrap_or("");
+    let name = target
+        .file_name()
+        .and_then(|item| item.to_str())
+        .unwrap_or("");
     let allowed = if require_installer {
         is_allowed_update_extension(name)
     } else {
         is_allowed_downloaded_artifact(name)
     };
     if !allowed {
-        return Err(format!("Update blocked: unsupported installer file ({name})"));
+        return Err(format!(
+            "Update blocked: unsupported installer file ({name})"
+        ));
     }
     Ok(target)
 }
@@ -1200,7 +1213,10 @@ fn apply_update_internal(
         let canonical = PathBuf::from(file_path)
             .canonicalize()
             .map_err(|_| format!("Downloaded update file not found: {file_path}"))?;
-        let name = canonical.file_name().and_then(|item| item.to_str()).unwrap_or("");
+        let name = canonical
+            .file_name()
+            .and_then(|item| item.to_str())
+            .unwrap_or("");
         if !canonical.is_file() || !is_allowed_update_extension(name) {
             return Err("Update blocked: invalid installer file".into());
         }
@@ -1320,7 +1336,11 @@ fn apply_update_internal(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         let is_msi = lower.ends_with(".msi");
-        let delay_ms = if restart_app || !exit_after_spawn { 900 } else { 0 };
+        let delay_ms = if restart_app || !exit_after_spawn {
+            900
+        } else {
+            0
+        };
         let ps_cmd = build_windows_update_launch_ps(file_path_str, is_msi, delay_ms);
         let launched = Command::new("powershell")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
@@ -1343,7 +1363,10 @@ fn apply_update_internal(
             }
         }
 
-        if restart_app && exit_after_spawn && let Some(handle) = app {
+        if restart_app
+            && exit_after_spawn
+            && let Some(handle) = app
+        {
             let app_clone = handle.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(250));
@@ -1449,7 +1472,9 @@ pub fn reveal_downloaded_update(app: tauri::AppHandle, file_path: String) -> Res
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let dir = target.parent().map_or_else(|| target.clone(), Path::to_path_buf);
+        let dir = target
+            .parent()
+            .map_or_else(|| target.clone(), Path::to_path_buf);
         Command::new("xdg-open")
             .arg(dir)
             .spawn()
