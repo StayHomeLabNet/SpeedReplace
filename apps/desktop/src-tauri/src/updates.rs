@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
     Arc, Mutex,
@@ -1179,7 +1179,9 @@ fn build_windows_update_launch_ps(file_path: &str, is_msi: bool, delay_ms: u64) 
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub fn validate_tar_listing_safe(listing: &str) -> Result<(), String> {
+    use std::path::Component;
     for entry in listing.lines() {
         let trimmed = entry.trim();
         if trimmed.is_empty() {
@@ -1450,10 +1452,10 @@ pub async fn apply_downloaded_app_update(
 pub fn reveal_downloaded_update(app: tauri::AppHandle, file_path: String) -> Result<(), String> {
     let downloads_dir = resolve_downloads_dir(&app);
     let target = validate_file_in_downloads_dir(&file_path, &downloads_dir, false)?;
-    let path_str = target.to_string_lossy().into_owned();
 
     #[cfg(target_os = "macos")]
     {
+        let path_str = target.to_string_lossy().into_owned();
         Command::new("open")
             .args(["-R", &path_str])
             .spawn()
@@ -1462,6 +1464,7 @@ pub fn reveal_downloaded_update(app: tauri::AppHandle, file_path: String) -> Res
     }
     #[cfg(target_os = "windows")]
     {
+        let path_str = target.to_string_lossy().into_owned();
         Command::new("explorer.exe")
             .arg(format!("/select,{path_str}"))
             .spawn()
