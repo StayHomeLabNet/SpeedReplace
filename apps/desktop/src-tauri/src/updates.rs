@@ -796,6 +796,11 @@ fn can_auto_apply_for_os(file_name: &str, os: &str) -> bool {
     }
 }
 
+fn compute_percent(downloaded: u64, total: u64) -> Option<u8> {
+    let pct = downloaded.saturating_mul(100).checked_div(total)?;
+    Some(pct.min(100) as u8)
+}
+
 fn lookup_cached_asset_metadata(
     state: &UpdateManagerState,
     url: &str,
@@ -942,14 +947,7 @@ pub async fn download_app_update(
                 Ok(Some(_)) => break,
                 Ok(None) => {
                     let downloaded_bytes = fs::metadata(&part_path).map_or(0, |meta| meta.len());
-                    let percent = total_bytes.and_then(|total| {
-                        if total > 0 {
-                            let pct = (downloaded_bytes.saturating_mul(100) / total).min(100);
-                            Some(pct as u8)
-                        } else {
-                            None
-                        }
-                    });
+                    let percent = total_bytes.and_then(|t| compute_percent(downloaded_bytes, t));
                     emit_update_progress(
                         &app,
                         AppUpdateProgressEvent {
@@ -1327,7 +1325,7 @@ fn apply_update_internal(
             .arg(file_path_str)
             .spawn()
             .map_err(|err| format!("Failed to open installer: {err}"))?;
-        return Ok(file_path_owned);
+        Ok(file_path_owned)
     }
 
     #[cfg(target_os = "windows")]
@@ -1373,7 +1371,7 @@ fn apply_update_internal(
                 app_clone.exit(0);
             });
         }
-        return Ok(file_path_owned);
+        Ok(file_path_owned)
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
