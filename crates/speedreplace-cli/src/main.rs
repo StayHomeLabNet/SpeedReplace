@@ -1,11 +1,12 @@
 use clap::{Args, Parser, Subcommand};
 use speedreplace_core::{
-    ApplyRequest, FilterSpec, ReplacementRule, RuleMode, ScanRequest, UndoRequest,
-    apply_with_progress, recover_interrupted_operations, scan_with_progress, undo,
+    ApplyRequest, FileOperationStatus, FilterSpec, OperationFileRecord, ReplacementRule, RuleMode,
+    ScanRequest, UndoRequest, apply_with_progress, recover_interrupted_operations,
+    scan_with_progress, undo,
 };
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 #[derive(Parser)]
@@ -30,6 +31,9 @@ enum Command {
         state: StateArgs,
         #[arg(long)]
         overwrite_conflicts: bool,
+        /// Emit machine-readable JSON instead of a human summary.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -56,6 +60,12 @@ struct ReplaceArgs {
     ignore_case: bool,
     #[arg(long)]
     whole_word: bool,
+    /// Disable multiline anchors (`^` and `$` match only file boundaries).
+    #[arg(long)]
+    no_multiline: bool,
+    /// Allow `.` in regular expressions to match newline characters.
+    #[arg(long)]
+    dot_matches_new_line: bool,
     #[arg(long)]
     include: Vec<String>,
     #[arg(long)]
@@ -99,29 +109,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Replace(args) => {
             let scan = scan_args(&args)?;
+            let backup_root = absolutize_str(&args.backup_dir);
             let manifest = apply_with_progress(
                 ApplyRequest {
                     scan,
                     selected_paths: vec![],
                     selected_hunks: BTreeMap::new(),
-                    backup_root: args.backup_dir.to_string_lossy().into_owned(),
+                    backup_root,
                     backup_retention: Some(args.retain),
                 },
                 &AtomicBool::new(false),
                 |progress| eprintln!("Applying {}/{}", progress.completed, progress.total),
             )?;
+            let (changed, conflicts, failed) = count_outcomes(&manifest.files);
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&manifest)?);
             } else {
                 println!(
-                    "Operation {}: {} files processed",
-                    manifest.id,
-                    manifest.files.len()
+                    "Operation {}: {} changed, {} conflicts, {} failed",
+                    manifest.id, changed, conflicts, failed
                 );
+                report_file_issues(&manifest.files);
+            }
+            if conflicts > 0 || failed > 0 {
+                return Err(format!(
+                    "operation {} completed with {} conflicts and {} failed files",
+                    manifest.id, conflicts, failed
+                )
+                .into());
             }
         }
         Command::History(state) => {
-            let operations = recover_interrupted_operations(&state.backup_dir.to_string_lossy())?;
+            let backup_root = absolutize_str(&state.backup_dir);
+            let operations = recover_interrupted_operations(&backup_root)?;
             for operation in operations {
                 println!(
                     "{}\t{}\t{} files",
@@ -135,17 +155,80 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             operation_id,
             state,
             overwrite_conflicts,
+            json,
         } => {
+            let backup_root = absolutize_str(&state.backup_dir);
             let manifest = undo(UndoRequest {
-                backup_root: state.backup_dir.to_string_lossy().into_owned(),
+                backup_root,
                 operation_id,
                 selected_paths: vec![],
                 overwrite_conflicts,
             })?;
-            println!("{} files inspected", manifest.files.len());
+            let restored = manifest
+                .files
+                .iter()
+                .filter(|file| file.status == FileOperationStatus::Restored)
+                .count();
+            let (_, conflicts, failed) = count_outcomes(&manifest.files);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&manifest)?);
+            } else {
+                println!(
+                    "{} restored, {} conflicts, {} failed ({} inspected)",
+                    restored,
+                    conflicts,
+                    failed,
+                    manifest.files.len()
+                );
+                report_file_issues(&manifest.files);
+            }
+            if conflicts > 0 || failed > 0 {
+                return Err(format!(
+                    "undo completed with {} conflicts and {} failed files",
+                    conflicts, failed
+                )
+                .into());
+            }
         }
     }
     Ok(())
+}
+
+fn absolutize_path(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn absolutize_str(path: &Path) -> String {
+    absolutize_path(path).to_string_lossy().into_owned()
+}
+
+fn count_outcomes(files: &[OperationFileRecord]) -> (usize, usize, usize) {
+    let mut changed = 0;
+    let mut conflicts = 0;
+    let mut failed = 0;
+    for file in files {
+        match file.status {
+            FileOperationStatus::Changed => changed += 1,
+            FileOperationStatus::Conflict => conflicts += 1,
+            FileOperationStatus::Failed => failed += 1,
+            _ => {}
+        }
+    }
+    (changed, conflicts, failed)
+}
+
+fn report_file_issues(files: &[OperationFileRecord]) {
+    for file in files {
+        let label = match file.status {
+            FileOperationStatus::Conflict => "conflict",
+            FileOperationStatus::Failed => "failed",
+            _ => continue,
+        };
+        match &file.message {
+            Some(message) => eprintln!("  [{label}] {}: {message}", file.path),
+            None => eprintln!("  [{label}] {}", file.path),
+        }
+    }
 }
 
 fn scan_args(
@@ -166,7 +249,8 @@ fn scan_args(
             },
             case_sensitive: !args.ignore_case,
             whole_word: args.whole_word,
-            multiline: true,
+            multiline: !args.no_multiline,
+            dot_matches_new_line: args.dot_matches_new_line,
             description: String::new(),
         }]
     };
@@ -182,12 +266,17 @@ fn scan_args(
                 .chain(args.exclude.iter().cloned())
                 .collect()
         },
-        max_file_size: args.max_mib * 1024 * 1024,
+        max_file_size: args.max_mib.saturating_mul(1024 * 1024),
         recursive: true,
     };
+    let targets = args
+        .targets
+        .iter()
+        .map(|target| absolutize_str(Path::new(target)))
+        .collect();
     Ok(scan_with_progress(
         ScanRequest {
-            targets: args.targets.clone(),
+            targets,
             filters,
             rules,
             encoding_overrides: BTreeMap::new(),

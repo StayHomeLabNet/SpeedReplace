@@ -1,7 +1,10 @@
 use crate::encoding::{decode, encode};
-use crate::engine::{build_hunks_for_text, transform};
+use crate::engine::{
+    CompiledRule, apply_selected_hunks_for_text, canonicalize_parent, compile_rules,
+    has_disallowed_symlink, max_transformed_bytes, transform_compiled,
+};
 use crate::{
-    ApplyRequest, DiffHunk, Error, FileOperationStatus, OperationFileRecord, OperationManifest,
+    ApplyRequest, Error, FileOperationStatus, OperationFileRecord, OperationManifest,
     OperationProgress, OperationStatus, ProgressStage, Result, UndoPreview, UndoRequest, io_error,
 };
 use chrono::Utc;
@@ -22,6 +25,8 @@ pub fn apply_with_progress(
     cancelled: &AtomicBool,
     mut progress: impl FnMut(OperationProgress),
 ) -> Result<OperationManifest> {
+    let compiled_rules = compile_rules(&request.scan.request.rules)?;
+    let max_size = request.scan.request.filters.max_file_size;
     let selected: HashSet<&str> = request.selected_paths.iter().map(String::as_str).collect();
     let apply_all = selected.is_empty();
     let candidates = request
@@ -36,9 +41,9 @@ pub fn apply_with_progress(
         .collect::<Vec<_>>();
     let total = candidates.len();
     let operation_id = Uuid::new_v4().to_string();
-    let operation_dir = operation_dir(&request.backup_root, &operation_id)?;
+    let operation_dir = ensure_operation_storage(&request.backup_root, &operation_id)?;
     let objects_dir = operation_dir.join("objects");
-    fs::create_dir_all(&objects_dir).map_err(|error| io_error(&objects_dir, error))?;
+    create_private_dir_all(&objects_dir)?;
     let mut manifest = OperationManifest {
         schema_version: 2,
         id: operation_id,
@@ -75,7 +80,8 @@ pub fn apply_with_progress(
         let prepared = match prepare_one(
             &path,
             preview,
-            &request.scan.request.rules,
+            &compiled_rules,
+            max_size,
             selected_hunks,
             encoding_override,
             &objects_dir,
@@ -93,6 +99,7 @@ pub fn apply_with_progress(
                         FileOperationStatus::Failed
                     },
                     message: Some(error.to_string()),
+                    canonical_parent: preview.canonical_parent.clone(),
                 };
                 manifest.files.push(record);
                 manifest.processed_files += 1;
@@ -126,7 +133,11 @@ pub fn apply_with_progress(
         total,
         current_path: None,
     });
-    if let Some(retain) = request.backup_retention {
+    let any_changed = manifest
+        .files
+        .iter()
+        .any(|file| file.status == FileOperationStatus::Changed);
+    if any_changed && let Some(retain) = request.backup_retention {
         prune_operations(&request.backup_root, retain.max(1))?;
     }
     Ok(manifest)
@@ -142,19 +153,21 @@ struct PreparedChange {
 fn prepare_one(
     path: &Path,
     preview: &crate::FilePreview,
-    rules: &[crate::ReplacementRule],
+    rules: &[CompiledRule],
+    max_size: u64,
     selected_hunks: Option<&Vec<String>>,
     encoding_override: Option<&str>,
     objects_dir: &Path,
 ) -> Result<PreparedChange> {
-    reject_symlink(path)?;
+    let canonical_parent = verify_safe_target(path, preview.canonical_parent.as_deref())?;
     let original = fs::read(path).map_err(|error| io_error(path, error))?;
     let current_hash = blake3::hash(&original).to_hex().to_string();
     if current_hash != preview.source_hash {
         return Err(Error::Conflict(preview.path.clone()));
     }
     let decoded = decode(&original, encoding_override)?;
-    let full_result = transform(&decoded.text, rules)?.0;
+    let max_output = max_transformed_bytes(max_size);
+    let full_result = transform_compiled(&decoded.text, rules, max_output)?.0;
     let full_output = encode(&full_result, &decoded)?;
     if blake3::hash(&full_output).to_hex().as_str() != preview.result_hash {
         return Err(Error::Conflict(format!(
@@ -163,8 +176,7 @@ fn prepare_one(
         )));
     }
     let after = if let Some(ids) = selected_hunks {
-        let hunks = build_hunks_for_text(&decoded.text, &full_result);
-        apply_selected_hunks(&decoded.text, &hunks, ids)?
+        apply_selected_hunks_for_text(&decoded.text, &full_result, ids)?
     } else {
         full_result
     };
@@ -183,6 +195,7 @@ fn prepare_one(
             backup_file: backup.to_string_lossy().into_owned(),
             status: FileOperationStatus::Pending,
             message: None,
+            canonical_parent: Some(canonical_parent),
         },
     })
 }
@@ -190,7 +203,7 @@ fn prepare_one(
 fn commit_prepared(prepared: &PreparedChange) -> Result<()> {
     let backup = Path::new(&prepared.record.backup_file);
     if !backup.exists() {
-        fs::write(backup, &prepared.original).map_err(|error| io_error(backup, error))?;
+        write_private_file(backup, &prepared.original)?;
     }
     let verified = fs::read(backup).map_err(|error| io_error(backup, error))?;
     if blake3::hash(&verified).to_hex().as_str() != prepared.record.source_hash {
@@ -201,6 +214,7 @@ fn commit_prepared(prepared: &PreparedChange) -> Result<()> {
     }
 
     replace_file(&prepared.path, &prepared.output)?;
+    reject_symlink(&prepared.path)?;
     let written = fs::read(&prepared.path).map_err(|error| io_error(&prepared.path, error))?;
     if blake3::hash(&written).to_hex().as_str() != prepared.record.result_hash {
         return Err(Error::Conflict(format!(
@@ -209,40 +223,6 @@ fn commit_prepared(prepared: &PreparedChange) -> Result<()> {
         )));
     }
     Ok(())
-}
-
-fn apply_selected_hunks(
-    source: &str,
-    hunks: &[DiffHunk],
-    selected_ids: &[String],
-) -> Result<String> {
-    let selected = selected_ids
-        .iter()
-        .map(String::as_str)
-        .collect::<HashSet<_>>();
-    if selected.is_empty()
-        || selected
-            .iter()
-            .any(|id| !hunks.iter().any(|hunk| hunk.id == *id))
-    {
-        return Err(Error::Manifest("invalid or empty hunk selection".into()));
-    }
-    let lines = source.split_inclusive('\n').collect::<Vec<_>>();
-    let mut output = String::with_capacity(source.len());
-    let mut cursor = 0;
-    for hunk in hunks {
-        let start = hunk.old_start.min(lines.len());
-        let end = (hunk.old_start + hunk.old_len).min(lines.len());
-        output.extend(lines[cursor..start].iter().copied());
-        if selected.contains(hunk.id.as_str()) {
-            output.push_str(&hunk.replacement);
-        } else {
-            output.extend(lines[start..end].iter().copied());
-        }
-        cursor = end;
-    }
-    output.extend(lines[cursor..].iter().copied());
-    Ok(output)
 }
 
 pub fn prune_operations(backup_root: &str, retain: usize) -> Result<usize> {
@@ -254,6 +234,58 @@ pub fn prune_operations(backup_root: &str, retain: usize) -> Result<usize> {
         removed += 1;
     }
     Ok(removed)
+}
+
+fn ensure_operation_storage(backup_root: &str, operation_id: &str) -> Result<PathBuf> {
+    let root = PathBuf::from(backup_root);
+    create_private_dir_all(&root)?;
+    let operations = root.join("operations");
+    create_private_dir_all(&operations)?;
+    let directory = operation_dir(backup_root, operation_id)?;
+    create_private_dir_all(&directory)?;
+    Ok(directory)
+}
+
+fn create_private_dir_all(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+            .map_err(|error| io_error(path, error))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .map_err(|error| io_error(path, error))?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path).map_err(|error| io_error(path, error))?;
+    }
+    Ok(())
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::Manifest("backup path has no parent".into()))?;
+    create_private_dir_all(parent)?;
+    let mut temp = NamedTempFile::new_in(parent).map_err(|error| io_error(parent, error))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|error| io_error(temp.path(), error))?;
+    }
+    temp.write_all(bytes)
+        .map_err(|error| io_error(temp.path(), error))?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|error| io_error(temp.path(), error))?;
+    temp.persist(path)
+        .map_err(|error| io_error(path, error.error))?;
+    Ok(())
 }
 
 fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -322,6 +354,26 @@ pub fn undo_preview(backup_root: &str, operation_id: &str) -> Result<UndoPreview
         .filter(|record| matches!(record.status, FileOperationStatus::Changed))
     {
         let path = Path::new(&record.path);
+        if has_disallowed_symlink(path) {
+            preview.conflicts.push(record.path.clone());
+            continue;
+        }
+        match canonicalize_parent(path) {
+            Ok(actual_parent) => {
+                if record
+                    .canonical_parent
+                    .as_deref()
+                    .is_some_and(|expected| actual_parent.to_string_lossy() != expected)
+                {
+                    preview.conflicts.push(record.path.clone());
+                    continue;
+                }
+            }
+            Err(_) => {
+                preview.missing.push(record.path.clone());
+                continue;
+            }
+        }
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 preview.conflicts.push(record.path.clone());
@@ -356,6 +408,29 @@ pub fn undo(request: UndoRequest) -> Result<OperationManifest> {
             continue;
         }
         let path = Path::new(&record.path);
+        if has_disallowed_symlink(path) {
+            record.status = FileOperationStatus::Conflict;
+            record.message = Some("Symbolic-link target or parent; restore skipped".into());
+            continue;
+        }
+        match canonicalize_parent(path) {
+            Ok(actual_parent) => {
+                if record
+                    .canonical_parent
+                    .as_deref()
+                    .is_some_and(|expected| actual_parent.to_string_lossy() != expected)
+                {
+                    record.status = FileOperationStatus::Conflict;
+                    record.message = Some("Parent directory changed; restore skipped".into());
+                    continue;
+                }
+            }
+            Err(_) => {
+                record.status = FileOperationStatus::Failed;
+                record.message = Some("Parent directory is missing; restore failed".into());
+                continue;
+            }
+        }
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => Some(metadata),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -391,10 +466,15 @@ pub fn undo(request: UndoRequest) -> Result<OperationManifest> {
             record.message = Some("Backup hash mismatch".into());
             continue;
         }
-        if target_exists {
-            replace_file(path, &original)?;
+        let write_result = if target_exists {
+            replace_file(path, &original)
         } else {
-            fs::write(path, &original).map_err(|error| io_error(path, error))?;
+            fs::write(path, &original).map_err(|error| io_error(path, error))
+        };
+        if let Err(error) = write_result {
+            record.status = FileOperationStatus::Failed;
+            record.message = Some(error.to_string());
+            continue;
         }
         record.status = FileOperationStatus::Restored;
         record.message = None;
@@ -416,19 +496,11 @@ fn operation_dir(backup_root: &str, operation_id: &str) -> Result<PathBuf> {
 }
 
 fn write_manifest(directory: &Path, manifest: &OperationManifest) -> Result<()> {
-    fs::create_dir_all(directory).map_err(|error| io_error(directory, error))?;
+    create_private_dir_all(directory)?;
     let bytes =
         serde_json::to_vec_pretty(manifest).map_err(|error| Error::Manifest(error.to_string()))?;
     let path = directory.join("manifest.json");
-    let mut temp = NamedTempFile::new_in(directory).map_err(|error| io_error(directory, error))?;
-    temp.write_all(&bytes)
-        .map_err(|error| io_error(temp.path(), error))?;
-    temp.as_file()
-        .sync_all()
-        .map_err(|error| io_error(temp.path(), error))?;
-    temp.persist(&path)
-        .map_err(|error| io_error(&path, error.error))?;
-    Ok(())
+    write_private_file(&path, &bytes)
 }
 
 fn finish_manifest(
@@ -461,6 +533,21 @@ fn reconcile_pending_record(
     context: Option<String>,
 ) -> Result<()> {
     let path = Path::new(&record.path);
+    if has_disallowed_symlink(path) {
+        record.status = FileOperationStatus::Conflict;
+        record.message = Some(format_context(context, "Target or parent is a symbolic link"));
+        return Ok(());
+    }
+    if let Ok(actual_parent) = canonicalize_parent(path)
+        && record
+            .canonical_parent
+            .as_deref()
+            .is_some_and(|expected| actual_parent.to_string_lossy() != expected)
+    {
+        record.status = FileOperationStatus::Conflict;
+        record.message = Some(format_context(context, "Parent directory changed"));
+        return Ok(());
+    }
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -552,13 +639,25 @@ fn is_symlink(path: &Path) -> Result<bool> {
 }
 
 fn reject_symlink(path: &Path) -> Result<()> {
-    if is_symlink(path)? {
+    if is_symlink(path)? || has_disallowed_symlink(path) {
         return Err(Error::Conflict(format!(
             "symbolic links are not replaced: {}",
             path.display()
         )));
     }
     Ok(())
+}
+
+fn verify_safe_target(path: &Path, expected_canonical_parent: Option<&str>) -> Result<String> {
+    reject_symlink(path)?;
+    let actual_parent = canonicalize_parent(path)?.to_string_lossy().into_owned();
+    if expected_canonical_parent.is_some_and(|expected| actual_parent != expected) {
+        return Err(Error::Conflict(format!(
+            "parent directory changed for {}",
+            path.display()
+        )));
+    }
+    Ok(actual_parent)
 }
 
 #[cfg(test)]
@@ -579,6 +678,7 @@ mod tests {
                 case_sensitive: true,
                 whole_word: false,
                 multiline: true,
+                dot_matches_new_line: false,
                 description: String::new(),
             }],
             encoding_overrides: Default::default(),
@@ -683,6 +783,52 @@ mod tests {
     }
 
     #[test]
+    fn cr_line_endings_preserve_content_with_selected_hunks() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("classic_mac.txt");
+        fs::write(&target, b"old one\runchanged\rold two\r").unwrap();
+        let scan_result = scan(request(&target)).unwrap();
+        assert_eq!(scan_result.files[0].line_endings, "CR");
+        assert_eq!(scan_result.files[0].hunks.len(), 2);
+
+        let first_hunk = scan_result.files[0].hunks[0].id.clone();
+        let path = target.to_string_lossy().into_owned();
+        let backup_root = directory
+            .path()
+            .join("state")
+            .to_string_lossy()
+            .into_owned();
+
+        let partial = apply(ApplyRequest {
+            scan: scan_result,
+            selected_paths: vec![path.clone()],
+            selected_hunks: [(path.clone(), vec![first_hunk])].into_iter().collect(),
+            backup_root: backup_root.clone(),
+            backup_retention: None,
+        })
+        .unwrap();
+        assert_eq!(partial.files[0].status, FileOperationStatus::Changed);
+        assert_eq!(fs::read(&target).unwrap(), b"new one\runchanged\rold two\r");
+
+        let full_scan = scan(request(&target)).unwrap();
+        let all_hunks = full_scan.files[0]
+            .hunks
+            .iter()
+            .map(|hunk| hunk.id.clone())
+            .collect::<Vec<_>>();
+        let full = apply(ApplyRequest {
+            scan: full_scan,
+            selected_paths: vec![path.clone()],
+            selected_hunks: [(path, all_hunks)].into_iter().collect(),
+            backup_root,
+            backup_retention: None,
+        })
+        .unwrap();
+        assert_eq!(full.files[0].status, FileOperationStatus::Changed);
+        assert_eq!(fs::read(&target).unwrap(), b"new one\runchanged\rnew two\r");
+    }
+
+    #[test]
     fn cancelled_apply_stops_before_the_next_file() {
         let directory = tempfile::tempdir().unwrap();
         let target = directory.path().join("sample.txt");
@@ -774,6 +920,7 @@ mod tests {
         let target = directory.path().join("sample.txt");
         fs::write(&target, "old").unwrap();
         let scan_result = scan(request(&target)).unwrap();
+        let compiled = compile_rules(&scan_result.request.rules).unwrap();
         let backup_root = directory
             .path()
             .join("state")
@@ -782,11 +929,12 @@ mod tests {
         let id = Uuid::new_v4().to_string();
         let operation_directory = operation_dir(&backup_root, &id).unwrap();
         let objects = operation_directory.join("objects");
-        fs::create_dir_all(&objects).unwrap();
+        create_private_dir_all(&objects).unwrap();
         let prepared = prepare_one(
             &target,
             &scan_result.files[0],
-            &scan_result.request.rules,
+            &compiled,
+            scan_result.request.filters.max_file_size,
             None,
             None,
             &objects,
@@ -831,6 +979,7 @@ mod tests {
         let target = directory.path().join("sample.txt");
         fs::write(&target, "old").unwrap();
         let scan_result = scan(request(&target)).unwrap();
+        let compiled = compile_rules(&scan_result.request.rules).unwrap();
         let backup_root = directory
             .path()
             .join("state")
@@ -839,11 +988,12 @@ mod tests {
         let id = Uuid::new_v4().to_string();
         let operation_directory = operation_dir(&backup_root, &id).unwrap();
         let objects = operation_directory.join("objects");
-        fs::create_dir_all(&objects).unwrap();
+        create_private_dir_all(&objects).unwrap();
         let prepared = prepare_one(
             &target,
             &scan_result.files[0],
-            &scan_result.request.rules,
+            &compiled,
+            scan_result.request.filters.max_file_size,
             None,
             None,
             &objects,
@@ -951,6 +1101,47 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn backup_directories_and_files_use_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("secret.env");
+        fs::write(&target, "old_secret").unwrap();
+        let backup_root = directory.path().join("state");
+        let manifest = apply(ApplyRequest {
+            scan: scan(request(&target)).unwrap(),
+            selected_paths: vec![],
+            selected_hunks: Default::default(),
+            backup_root: backup_root.to_string_lossy().into_owned(),
+            backup_retention: None,
+        })
+        .unwrap();
+
+        let op_dir = operation_dir(&backup_root.to_string_lossy(), &manifest.id).unwrap();
+        let objects_dir = op_dir.join("objects");
+        let manifest_file = op_dir.join("manifest.json");
+        let backup_file = PathBuf::from(&manifest.files[0].backup_file);
+
+        assert_eq!(
+            fs::metadata(&op_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&objects_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&manifest_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&backup_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn apply_refuses_target_replaced_by_symlink_after_scan() {
         use std::os::unix::fs::symlink;
 
@@ -987,6 +1178,63 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_and_undo_refuse_parent_directory_replaced_by_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let sub = directory.path().join("sub");
+        let sub_moved = directory.path().join("sub_moved");
+        let external_dir = directory.path().join("external_dir");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(&external_dir).unwrap();
+        let target = sub.join("sample.txt");
+        let external_file = external_dir.join("sample.txt");
+        fs::write(&target, b"old").unwrap();
+        fs::write(&external_file, b"old").unwrap();
+
+        let scan_for_apply = scan(request(&sub)).unwrap();
+        fs::rename(&sub, &sub_moved).unwrap();
+        symlink(&external_dir, &sub).unwrap();
+
+        let backup_root = directory.path().join("state");
+        let apply_swapped = apply(ApplyRequest {
+            scan: scan_for_apply,
+            selected_paths: vec![],
+            selected_hunks: Default::default(),
+            backup_retention: None,
+            backup_root: backup_root.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        assert_eq!(apply_swapped.files[0].status, FileOperationStatus::Conflict);
+        assert_eq!(fs::read(&external_file).unwrap(), b"old");
+
+        fs::remove_file(&sub).unwrap();
+        fs::rename(&sub_moved, &sub).unwrap();
+        let valid_manifest = apply(ApplyRequest {
+            scan: scan(request(&sub)).unwrap(),
+            selected_paths: vec![],
+            selected_hunks: Default::default(),
+            backup_retention: None,
+            backup_root: backup_root.to_string_lossy().into_owned(),
+        })
+        .unwrap();
+        assert_eq!(valid_manifest.files[0].status, FileOperationStatus::Changed);
+
+        fs::rename(&sub, &sub_moved).unwrap();
+        symlink(&external_dir, &sub).unwrap();
+        let restored = undo(UndoRequest {
+            backup_root: backup_root.to_string_lossy().into_owned(),
+            operation_id: valid_manifest.id,
+            selected_paths: vec![],
+            overwrite_conflicts: true,
+        })
+        .unwrap();
+        assert_eq!(restored.files[0].status, FileOperationStatus::Conflict);
+        assert_eq!(fs::read(&external_file).unwrap(), b"old");
     }
 
     #[cfg(unix)]

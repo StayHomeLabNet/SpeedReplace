@@ -3171,19 +3171,22 @@ dependencies = [
 
 [[package]]
 name = "speedreplace"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "speedreplace-core",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tempfile",
+ "url",
 ]
 
 [[package]]
 name = "speedreplace-cli"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -3193,7 +3196,7 @@ dependencies = [
 
 [[package]]
 name = "speedreplace-core"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "chardetng",

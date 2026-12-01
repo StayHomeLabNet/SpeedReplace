@@ -7,7 +7,7 @@ line endings, and creates verified backups for safe Undo.**
 
 [English](README.md) | [日本語](README.ja.md)
 
-[Features](#features) ・ [Supported file formats](#supported-file-formats) ・ [Release](#release) ・ [Development](#development) ・ [Localization](#localization) ・ [Contributing and security](#contributing-and-security)
+[User Guide (Online Manual)](docs/USER_GUIDE.md) ・ [Features](#features) ・ [Supported file formats](#supported-file-formats) ・ [Release](#release) ・ [Development](#development) ・ [Localization](#localization) ・ [Contributing and security](#contributing-and-security)
 
 [![CI](https://github.com/StayHomeLabNet/SpeedReplace/actions/workflows/ci.yml/badge.svg)](https://github.com/StayHomeLabNet/SpeedReplace/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/StayHomeLabNet/SpeedReplace)](https://github.com/StayHomeLabNet/SpeedReplace/releases/latest)
@@ -47,19 +47,20 @@ file-format handling and safeguards against accidental data loss.
 ## Features
 
 - Files and recursive folder targets
-- Literal, regular-expression, and multiline replacement
-- Ordered multiple replacement rules
-- File include/exclude filters and binary-file detection
+- Literal, regular-expression, multiline (`^`/`$`), and optional dot-matches-newline replacement
+- Ordered multiple replacement rules with live rule validation warnings
+- Target-relative include/exclude glob filters and binary-file detection
 - UTF-8, UTF-16, and Japanese legacy-encoding support
-- Encoding, BOM, and line-ending preservation
+- Encoding, BOM, and `LF` / `CRLF` / `CR` / mixed line-ending preservation
 - Per-file diff preview and dry run
 - Per-hunk selection inside each file preview
 - Live scan/apply progress with safe cancellation between files
 - Crash-recoverable operation journals with partial-operation Undo
 - Reusable rule presets
-- Automatic backup retention limits
+- Automatic backup retention limits and private backup permissions (`0700` / `0600` on Unix/macOS)
 - Automatic or manually overridden text encoding
-- Automatic backup and conflict-aware undo
+- Automatic backup and conflict-aware undo with parent-directory symlink protection
+- In-app version checks, SHA-256 verified downloads, in-place / installer updates, and install-on-exit scheduling
 - A standalone CLI using the same safe replacement engine
 - Drag and drop
 - Simple and advanced modes
@@ -102,18 +103,22 @@ The original design baseline and roadmap are in
 
 ## Project status
 
-SpeedReplace v1.1.1 is the current stable release. It includes the independent Rust engine,
-Tauri command layer, React desktop interface, verified backup/apply/undo flow,
-and a cross-platform CI definition. See the [user guide](docs/USER_GUIDE.md)
-for the workflow and safety behavior.
+SpeedReplace v1.2.0 is the current stable release. It includes the independent Rust engine,
+Tauri command layer with user-authorized path scoping, React desktop interface,
+in-app SHA-256-verified updater, verified backup/apply/undo flow, and a
+cross-platform CI and release pipeline. See the
+[English user guide](docs/USER_GUIDE.md) or
+[Japanese user guide](docs/USER_GUIDE.ja.md) for the complete workflow and
+safety behavior.
 
 ## Release
 
-The current stable release is **v1.1.1**. See the bilingual
+The current stable release is **v1.2.0**. See the bilingual
 [release notes](RELEASE_NOTES.md) for features, supported packages, validation,
 and distribution notes. Download installers from the
-[v1.1.1 release](https://github.com/StayHomeLabNet/SpeedReplace/releases/tag/v1.1.1)
-and verify them with the attached `SHA256SUMS.txt`.
+[v1.2.0 release](https://github.com/StayHomeLabNet/SpeedReplace/releases/tag/v1.2.0)
+(or update directly inside the desktop app) and verify them with the attached
+`SHA256SUMS.txt`.
 
 ## Development
 
@@ -138,7 +143,8 @@ speedreplace undo <operation-id> --backup-dir .speedreplace
 ```
 
 `scan` is read-only. `replace` creates verified backups first. Add `--regex`,
-`--include`, `--exclude`, `--encoding`, or `--rules rules.json` as needed; run
+`--no-multiline`, `--dot-matches-new-line`, `--include`, `--exclude`,
+`--encoding`, or `--rules rules.json` as needed; run
 `speedreplace <command> --help` for the complete options.
 
 Create a local production bundle with:
@@ -148,16 +154,14 @@ pnpm --dir apps/desktop tauri build
 ```
 
 Windows, Linux, and macOS distribution packages are built by the **Package
-desktop apps** GitHub Actions workflow. Run it manually, or push a `v*` tag,
-then download:
+desktop apps** GitHub Actions workflow. Pushing a `v*` tag builds and publishes
+the GitHub Release with checksums automatically, and also uploads workflow
+artifacts:
 
-- `SpeedReplace-Windows-x64`: MSI and NSIS (`.exe`) installers
-- `SpeedReplace-Linux-x64`: Debian (`.deb`) and AppImage packages
-- `SpeedReplace-macOS-Universal`: Universal DMG for Apple Silicon and Intel
-  Macs
-
-Each workflow artifact also contains the platform-native `speedreplace` CLI
-(`speedreplace.exe` on Windows); the macOS CLI is Universal.
+- `SpeedReplace-Windows-x64`: MSI, NSIS (`-setup.exe`), and `speedreplace-windows-x64.exe` CLI
+- `SpeedReplace-Linux-x64`: Debian (`.deb`), AppImage, and `speedreplace-linux-x64` CLI
+- `SpeedReplace-macOS-Universal`: Universal DMG, `.app.tar.gz` update archive,
+  and Universal `speedreplace-macos-universal` CLI
 
 Workflow artifacts are retained for 30 days.
 
@@ -174,4 +178,3 @@ suspected vulnerabilities privately according to [SECURITY.md](SECURITY.md).
 
 The software is released under the MIT License. Public binaries still require
 platform signing/notarization credentials owned by the distributor.
-

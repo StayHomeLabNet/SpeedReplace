@@ -36,7 +36,7 @@ export function useI18n() {
   return useMemo(() => {
     const t = (key: TranslationKey, params?: TranslationParams) =>
       interpolate(locale.messages[key] ?? english.messages[key], params);
-    const count = (key: "target" | "file" | "match" | "conflict", value: number) => {
+    const count = (key: "target" | "file" | "match" | "conflict" | "failure", value: number) => {
       const form = new Intl.PluralRules(locale.code).select(value) === "one" ? "one" : "other";
       return t(`count.${key}.${form}` as TranslationKey, { count: value });
     };

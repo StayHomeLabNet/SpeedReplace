@@ -1,3 +1,5 @@
+export const APP_VERSION = "1.2.0";
+
 export type RuleMode = "literal" | "regex";
 
 export interface ReplacementRule {
@@ -9,7 +11,14 @@ export interface ReplacementRule {
   caseSensitive: boolean;
   wholeWord: boolean;
   multiline: boolean;
+  dotMatchesNewLine: boolean;
   description: string;
+}
+
+export interface RuleValidation {
+  ruleId: string;
+  level: "error" | "warning";
+  message: string;
 }
 
 export interface ScanRequest {
@@ -46,6 +55,7 @@ export interface FilePreview {
   selected: boolean;
   warnings: string[];
   error: string | null;
+  canonicalParent?: string;
 }
 
 export interface RulePreset {
@@ -78,8 +88,89 @@ export interface OperationManifest {
     backupFile: string;
     status: "pending" | "changed" | "restored" | "skipped" | "conflict" | "failed";
     message: string | null;
+    canonicalParent?: string;
   }>;
 }
+
+export interface AppUpdateAsset {
+  name: string;
+  downloadUrl: string;
+  size: number;
+  platform: string;
+  kind: string;
+  digest: string | null;
+}
+
+export interface AppUpdateTrack {
+  major: number;
+  channelLabel: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  isCurrentMajor: boolean;
+  isMajorUpgrade: boolean;
+  releaseUrl: string;
+  releaseName: string;
+  publishedAt: string | null;
+  notes: string;
+  downloadUrl: string | null;
+  autoUpdateUrl: string | null;
+  canInPlaceUpdate: boolean;
+  assets: AppUpdateAsset[];
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseName: string;
+  publishedAt: string | null;
+  notes: string;
+  downloadUrl: string | null;
+  autoUpdateUrl: string | null;
+  canInPlaceUpdate: boolean;
+  assets: AppUpdateAsset[];
+  tracks: AppUpdateTrack[];
+  checkedAtMs: number;
+  etag: string | null;
+  notModified: boolean;
+}
+
+export interface AppUpdateProgressEvent {
+  phase: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+  filePath: string | null;
+  message: string;
+}
+
+export interface AppUpdateDownloadResult {
+  filePath: string;
+  fileName: string;
+  bytes: number;
+  canAutoApply: boolean;
+  sha256: string;
+  verified: boolean;
+}
+
+export type UpdateAvailableBehavior = "banner" | "modal" | "badge-only" | "auto-install";
+
+export interface UpdateSettings {
+  checkUpdatesOnStartup: boolean;
+  autoUpdateEnabled: boolean;
+  updateCheckIntervalHours: number;
+  updateAvailableBehavior: UpdateAvailableBehavior;
+  skippedUpdateVersion: string;
+}
+
+export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
+  checkUpdatesOnStartup: true,
+  autoUpdateEnabled: false,
+  updateCheckIntervalHours: 6,
+  updateAvailableBehavior: "banner",
+  skippedUpdateVersion: "",
+};
 
 export const DEFAULT_EXCLUDES = [
   "**/.git/**", "**/.svn/**", "**/.hg/**", "**/node_modules/**",
@@ -88,7 +179,15 @@ export const DEFAULT_EXCLUDES = [
 
 export function newRule(): ReplacementRule {
   return {
-    id: crypto.randomUUID(), enabled: true, search: "", replacement: "",
-    mode: "literal", caseSensitive: true, wholeWord: false, multiline: true, description: "",
+    id: crypto.randomUUID(),
+    enabled: true,
+    search: "",
+    replacement: "",
+    mode: "literal",
+    caseSensitive: true,
+    wholeWord: false,
+    multiline: true,
+    dotMatchesNewLine: false,
+    description: "",
   };
 }

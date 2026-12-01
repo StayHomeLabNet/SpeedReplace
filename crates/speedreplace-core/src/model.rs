@@ -16,6 +16,8 @@ pub enum Error {
     Encoding(String),
     #[error("text cannot be represented in the original encoding: {0}")]
     Unmappable(String),
+    #[error("transformed text exceeds {0} byte limit")]
+    OutputTooLarge(u64),
     #[error("scan is stale because the file changed: {0}")]
     Conflict(String),
     #[error("invalid operation manifest: {0}")]
@@ -47,6 +49,8 @@ pub struct ReplacementRule {
     pub whole_word: bool,
     #[serde(default = "default_true")]
     pub multiline: bool,
+    #[serde(default)]
+    pub dot_matches_new_line: bool,
     #[serde(default)]
     pub description: String,
 }
@@ -151,6 +155,8 @@ pub struct FilePreview {
     pub selected: bool,
     pub warnings: Vec<String>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_parent: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -246,6 +252,8 @@ pub struct OperationFileRecord {
     pub backup_file: String,
     pub status: FileOperationStatus,
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_parent: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

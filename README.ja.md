@@ -6,7 +6,7 @@
 
 [English](README.md) | [日本語](README.ja.md)
 
-[機能](#機能) ・ [対応ファイル形式](#対応ファイル形式) ・ [リリース](#リリース) ・ [開発](#開発) ・ [多言語化](#多言語化) ・ [コントリビューションとセキュリティ](#コントリビューションとセキュリティ)
+[オンラインマニュアル（ユーザーガイド）](docs/USER_GUIDE.ja.md) ・ [機能](#機能) ・ [対応ファイル形式](#対応ファイル形式) ・ [リリース](#リリース) ・ [開発](#開発) ・ [多言語化](#多言語化) ・ [コントリビューションとセキュリティ](#コントリビューションとセキュリティ)
 
 [![CI](https://github.com/StayHomeLabNet/SpeedReplace/actions/workflows/ci.yml/badge.svg)](https://github.com/StayHomeLabNet/SpeedReplace/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/StayHomeLabNet/SpeedReplace)](https://github.com/StayHomeLabNet/SpeedReplace/releases/latest)
@@ -44,19 +44,20 @@ SpeedReplaceは、高速かつ安全にテキストを一括置換するため�
 ## 機能
 
 - ファイルおよびフォルダの再帰的な処理
-- 通常文字列、正規表現、複数行の置換
-- 複数の置換ルールを指定順に適用
-- 対象・除外ファイルのフィルターとバイナリファイル検出
+- 通常文字列、正規表現、複数行（`^`/`$`）およびドット改行一致オプション付きの置換
+- 複数の置換ルールを指定順に適用（リアルタイムのルール連鎖・無効警告付き）
+- 対象ルート相対のGlobフィルターとバイナリファイル検出
 - UTF-8、UTF-16、日本語レガシーエンコーディング対応
-- 文字コード、BOM、改行コードの保持
+- 文字コード、BOM、`LF` / `CRLF` / `CR` / 混在改行コードの保持
 - ファイル単位の差分プレビューとドライラン
 - ファイル内の変更ブロック（ハンク）単位の適用選択
 - スキャン・適用の進捗表示とファイル間での安全なキャンセル
 - 強制終了後に復旧できる操作ジャーナルと部分操作のUndo
 - 再利用可能なルールプリセット
-- バックアップ保持世代数の自動管理
+- バックアップ保持世代数の自動管理とプライベート権限保護（Unix/macOSで `0700` / `0600`）
 - 文字コードの自動判定と手動指定
-- 自動バックアップと競合検出付きUndo
+- 親ディレクトリのシンボリックリンク差し替え検証を備えた自動バックアップと競合検出付きUndo
+- アプリ内での新バージョン確認、SHA-256自動検証付きダウンロード、今すぐ更新・終了時自動適用
 - デスクトップ版と同じ安全な置換エンジンを使うCLI
 - ドラッグ＆ドロップ
 - シンプルモードと詳細モード
@@ -81,11 +82,11 @@ SpeedReplaceはプレーンテキストファイルを処理します。対応�
 
 ## プロジェクトの状態
 
-SpeedReplace v1.1.1は現在の安定版です。独立したRustエンジン、Tauriコマンド層、ReactデスクトップUI、検証付きのバックアップ・適用・Undoフロー、クロスプラットフォームCIを含みます。操作方法と安全機能の詳細は[ユーザーガイド](docs/USER_GUIDE.md)を参照してください。
+SpeedReplace v1.2.0は現在の安定版です。独立したRustエンジン、ユーザースコープ検証を備えたTauriコマンド層、ReactデスクトップUI、SHA-256検証付きアプリ内アップデーター、検証付きのバックアップ・適用・Undoフロー、クロスプラットフォームCI・自動リリースパイプラインを含みます。操作方法と安全機能の詳細は[日本語オンラインマニュアル](docs/USER_GUIDE.ja.md)（[English User Guide](docs/USER_GUIDE.md)）を参照してください。
 
 ## リリース
 
-現在の安定版は **v1.1.1** です。機能、対応パッケージ、検証結果、配布時の注意事項は、英語・日本語併記の[リリースノート](RELEASE_NOTES.md)を参照してください。インストーラーは[v1.1.1 Release](https://github.com/StayHomeLabNet/SpeedReplace/releases/tag/v1.1.1)からダウンロードし、添付の`SHA256SUMS.txt`で検証できます。
+現在の安定版は **v1.2.0** です。機能、対応パッケージ、検証結果、配布時の注意事項は、英語・日本語併記の[リリースノート](RELEASE_NOTES.md)を参照してください。インストーラーは[v1.2.0 Release](https://github.com/StayHomeLabNet/SpeedReplace/releases/tag/v1.2.0)からダウンロード（またはアプリ内の更新画面から直接アップデート）でき、添付の`SHA256SUMS.txt`で検証できます。
 
 ## 開発
 
@@ -108,7 +109,7 @@ speedreplace history --backup-dir .speedreplace
 speedreplace undo <operation-id> --backup-dir .speedreplace
 ```
 
-`scan`は読み取り専用です。`replace`は検証済みバックアップを作成してから変更します。必要に応じて`--regex`、`--include`、`--exclude`、`--encoding`、`--rules rules.json`を指定できます。全オプションは`speedreplace <command> --help`で確認してください。
+`scan`は読み取り専用です。`replace`は検証済みバックアップを作成してから変更します。必要に応じて`--regex`、`--no-multiline`、`--dot-matches-new-line`、`--include`、`--exclude`、`--encoding`、`--rules rules.json`を指定できます。全オプションは`speedreplace <command> --help`で確認してください。
 
 ローカルで製品版バンドルを作成する場合：
 
@@ -116,13 +117,11 @@ speedreplace undo <operation-id> --backup-dir .speedreplace
 pnpm --dir apps/desktop tauri build
 ```
 
-Windows版、Linux版、macOS版の配布パッケージは、GitHub Actionsの **Package desktop apps** ワークフローで作成します。手動で実行するか、`v*`タグをプッシュした後、次のArtifactをダウンロードしてください。
+Windows版、Linux版、macOS版の配布パッケージは、GitHub Actionsの **Package desktop apps** ワークフローで作成します。`v*`タグをプッシュすると自動でGitHub Releaseの作成・各OSバイナリおよび`SHA256SUMS.txt`の添付が行われ、次のWorkflow Artifactも出力されます。
 
-- `SpeedReplace-Windows-x64`：MSIおよびNSIS（`.exe`）インストーラー
-- `SpeedReplace-Linux-x64`：Debian（`.deb`）およびAppImageパッケージ
-- `SpeedReplace-macOS-Universal`：Apple SiliconとIntel Macの両方に対応するUniversal DMG
-
-各Artifactには対象OS用の`speedreplace` CLI（Windowsでは`speedreplace.exe`）も含まれます。macOS CLIはUniversalバイナリです。
+- `SpeedReplace-Windows-x64`：MSI、NSIS（`-setup.exe`）、`speedreplace-windows-x64.exe` CLI
+- `SpeedReplace-Linux-x64`：Debian（`.deb`）、AppImage、`speedreplace-linux-x64` CLI
+- `SpeedReplace-macOS-Universal`：Universal DMG、`.app.tar.gz` 更新バンドル、Universal `speedreplace-macos-universal` CLI
 
 ワークフローのArtifactは30日間保持されます。
 

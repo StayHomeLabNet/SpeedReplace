@@ -1,3 +1,106 @@
+# SpeedReplace v1.2.0
+
+Release date: December 1, 2026
+
+## English
+
+### Added
+
+- Add in-app Software Updates with ETag-cached GitHub Release checks, SHA-256
+  checksum verification against `SHA256SUMS.txt` or release digests, live
+  download progress and cancellation, automatic in-place updates (macOS
+  `.app.tar.gz` and Linux `AppImage`) or installer launch (Windows NSIS/MSI),
+  install-on-exit scheduling, version skip controls, and configurable startup
+  and periodic update checks.
+- Add an **Online Manual** (`docs/USER_GUIDE.ja.md` in Japanese alongside the
+  updated English `docs/USER_GUIDE.md`) and a **Manual** button in the desktop
+  header.
+- Separate **Multiline (`^`/`$`)** and **Dot matches newline** regular
+  expression controls in Advanced mode and the CLI (`--no-multiline`,
+  `--dot-matches-new-line`), keeping `.` single-line by default.
+- Surface live rule-validation warnings and errors directly in the desktop rule
+  editor.
+
+### Fixed and hardened
+
+- Fix data corruption when applying diff hunks to files with classic `CR`
+  (`\r`) or mixed line endings.
+- Enforce private `0700` directory and `0600` file permissions on backup
+  objects and manifests on Unix and macOS.
+- Detect symbolic-link and junction swaps on parent directories across scan,
+  apply, recovery, and Undo.
+- Scope desktop scan and apply commands to paths explicitly selected or dropped
+  by the user, retain `ScanResult` in the Rust backend by `scanId`, and prevent
+  concurrent Apply / Undo / Recovery journal races.
+- Guard chained replacement rules against unbounded output expansion (out-of-memory).
+- Evaluate include and exclude globs relative to each target root so ancestor
+  folder names (`build`, `dist`, `target`) never silently exclude chosen files.
+- Isolate Simple mode from hidden Advanced settings, surface per-file write
+  failures in the desktop UI, eliminate progress-listener race conditions, and
+  compile regular expressions once per operation.
+- Normalize relative target and backup paths in the CLI and exit with a
+  non-zero status code whenever conflicts or write failures occur.
+
+### Validation
+
+- Expanded Rust unit and safety regression coverage across the replacement
+  engine, operation journal, Tauri IPC scope/concurrency guards, and updater.
+- Rust formatting, Clippy static analysis, and dependency audits passed in CI.
+- TypeScript checking and the Vite production build passed.
+
+### Distribution packages
+
+- Windows x64: MSI, NSIS (`-setup.exe`), and `speedreplace-windows-x64.exe` CLI
+- Linux x64: Debian (`.deb`), AppImage, and `speedreplace-linux-x64` CLI
+- macOS Universal: DMG, `.app.tar.gz` in-app update archive, and Universal
+  `speedreplace-macos-universal` CLI for Apple Silicon and Intel Macs
+
+### Distribution note
+
+Packages are unsigned and may trigger an operating-system security warning.
+Verify downloads with the attached `SHA256SUMS.txt` (verified automatically
+when updating inside the app).
+
+---
+
+## 日本語
+
+### 追加内容
+
+- アプリ内 **ソフトウェア更新** 機能を追加（ETagキャッシュ付きGitHub Release確認、`SHA256SUMS.txt` およびダイジェストによるSHA-256自動検証、進捗表示・キャンセル、macOS `.app.tar.gz` / Linux `AppImage` の原子的置換またはWindows NSIS/MSIインストーラー起動、終了時自動適用予約、バージョンスキップ、起動時・定期チェック設定）
+- 日本語版オンラインマニュアル（`docs/USER_GUIDE.ja.md`）の追加、英語版マニュアル（`docs/USER_GUIDE.md`）の更新、およびデスクトップ画面ヘッダーへの **マニュアル** ボタン追加
+- 詳細モードおよびCLI（`--no-multiline` / `--dot-matches-new-line`）で正規表現の **複数行 (`^`/`$`)** と **ドットを改行に一致** を分離し、既定では `.` が改行を越えない安全な挙動に変更
+- ルール編集欄でのリアルタイムなルール検証・連鎖警告表示を追加
+
+### 修正・セキュリティ強化
+
+- `CR`（`\r`）改行や混在改行を含むファイルへのハンク適用時に内容が重複・破損する不具合を修正
+- Unix / macOS 環境でバックアップディレクトリを `0700`、バックアップファイルおよび `manifest.json` を `0600` のプライベート権限で作成するよう強化
+- スキャン・適用・復旧・Undoの全段階で親ディレクトリのシンボリックリンク／ジャンクション差し替えを検出して拒否するよう強化
+- デスクトップ版のIPC境界でユーザーが選択・ドロップしたパスのみを許可し、`ScanResult` をRust側で保持して `scanId` で参照する構成に変更するとともに、適用中と履歴・Undo間の排他制御を追加
+- 複数ルールの連鎖による出力文字列の異常膨張（メモリ枯渇）を防止
+- 対象・除外Globパターンを対象ルートからの相対パスで判定するよう修正し、上位パス名（`build` / `dist` / `target`）による誤除外を解消
+- シンプルモード時に詳細モードの非表示設定が裏で残らないよう分離し、書き込み失敗件数のUI通知、進捗イベント購読の競合解消、正規表現の事前一括コンパイルを実装
+- CLIでの相対パス正規化、競合・失敗発生時の詳細出力および非ゼロ終了コード返却に対応
+
+### 検証結果
+
+- 置換エンジン、操作ジャーナル、Tauri IPCスコープ・排他制御、アップデーターにわたるRustテストを拡充
+- CIにてRustフォーマット検査、Clippy静的解析、依存関係脆弱性監査を確認
+- TypeScript型検査とVite製品ビルドが合格
+
+### 配布パッケージ
+
+- Windows x64：MSI、NSIS（`-setup.exe`）、`speedreplace-windows-x64.exe` CLI
+- Linux x64：Debian（`.deb`）、AppImage、`speedreplace-linux-x64` CLI
+- macOS Universal：Apple SiliconとIntel Mac対応のDMG、アプリ内更新用 `.app.tar.gz`、およびUniversal `speedreplace-macos-universal` CLI
+
+### 配布時の注意
+
+パッケージは未署名のため、OSのセキュリティ警告が表示される場合があります。添付の`SHA256SUMS.txt`でダウンロードを検証できます（アプリ内アップデートでは自動検証されます）。
+
+---
+
 # SpeedReplace v1.1.1
 
 Release date: November 7, 2026
